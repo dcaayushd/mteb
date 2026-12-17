@@ -232,7 +232,7 @@ def _normalize_embeddings(embeddings: Array) -> torch.Tensor:
     import torch
 
     embeddings = _convert_to_tensor(embeddings)
-    return torch.nn.functional.normalize(embeddings, p=2, dim=1)
+    return torch.nn.functional.normalize(embeddings, p=2, dim=-1)
 
 
 def cos_sim(a: Array, b: Array) -> torch.Tensor:

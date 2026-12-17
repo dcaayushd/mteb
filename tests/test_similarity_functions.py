@@ -341,6 +341,14 @@ def test_similarity_values(
     )
 
 
+def test_pairwise_cos_sim_accepts_single_embeddings() -> None:
+    embedding = torch.tensor([1.0, 0.0])
+
+    torch.testing.assert_close(
+        pairwise_cos_sim(embedding, embedding), torch.tensor(1.0)
+    )
+
+
 def test_max_sim_values():
     # query tokens (1, 0) and (0, 1); document tokens (2, 0), (0, 3), (-1, -1)
     query = torch.tensor([[1.0, 0.0], [0.0, 1.0]])
