@@ -195,6 +195,19 @@ def test_mteb_tasks_to_latex(include_citation_in_name: bool):
         assert (task.metadata.intext_citation() in latex) is include_citation_in_name
 
 
+def test_mteb_tasks_to_latex_escapes_metadata_but_keeps_citations():
+    tasks = mteb.get_tasks(tasks=["STS12"])
+    tasks[0].metadata = tasks[0].metadata.model_copy(
+        update={"name": "task_1", "description": "Q&A at 50% #1"}
+    )
+
+    latex = tasks.to_latex(properties=["type", "name", "description", "eval_splits"])
+
+    assert r"eval\_splits" in latex
+    assert r"task\_1 " + tasks[0].metadata.intext_citation() in latex
+    assert r"Q\&A at 50\% \#1" in latex
+
+
 def test_mteb_tasks_to_dataframe_uses_filtered_task():
     tasks = mteb.get_tasks(
         tasks=["MassiveIntentClassification"], languages=["dan"], eval_splits=["test"]
@@ -233,6 +246,19 @@ def test_mteb_tasks_to_latex_mixed_none_and_list_cells():
     )
     assert "['TaskA', 'TaskB', ...]" in latex_reversed
     assert "TaskC" not in latex_reversed
+
+
+def test_mteb_tasks_tables_keep_set_brackets_when_limiting_entries():
+    # `scripts` is a set, and MassiveIntentClassification has more than three of them
+    tasks = mteb.get_tasks(tasks=["MassiveIntentClassification"])
+
+    markdown = tasks.to_markdown(properties=["scripts"])
+    latex = tasks.to_latex(
+        properties=["type", "name", "scripts"], include_citation_in_name=False
+    )
+
+    assert "{'Arab', 'Armn', 'Beng', ...}" in markdown
+    assert "\\{'Arab', 'Armn', 'Beng', ...\\}" in latex
 
 
 @pytest.mark.parametrize("group_indices", ["name", ["type", "name"], None])

@@ -993,7 +993,7 @@ class ResultCache:
         """Read metadata once per folder. Only plain runs can be identified by path."""
         model_meta_path = revision_path / "model_meta.json"
         if not model_meta_path.exists():
-            if _EXPERIMENTS_FOLDER_NAME in revision_path.parts:
+            if revision_path.parent.name == _EXPERIMENTS_FOLDER_NAME:
                 logger.warning(
                     f"No model_meta.json in experiment folder {revision_path} "
                     "— skipping every result file under it."
@@ -1451,10 +1451,10 @@ class ResultCache:
         benchmarks: Sequence[Benchmark] | Benchmark | None = None
         if tasks is not None and not isinstance(tasks, Benchmark):
             task_items = list(tasks)
-            if task_items and isinstance(task_items[0], Benchmark):
-                benchmark_list = [
-                    item for item in task_items if isinstance(item, Benchmark)
-                ]
+            benchmark_list = [
+                item for item in task_items if isinstance(item, Benchmark)
+            ]
+            if benchmark_list:
                 if len(benchmark_list) != len(task_items):
                     raise TypeError(
                         "`tasks` cannot mix benchmarks with tasks or task names."

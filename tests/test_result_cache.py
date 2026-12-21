@@ -149,6 +149,17 @@ def test_load_results():
     ], "Known revision should be in the results"
 
 
+@pytest.mark.parametrize("benchmark_first", [True, False])
+def test_load_results_rejects_mixed_benchmarks_and_tasks(benchmark_first: bool):
+    cache = ResultCache(cache_path=test_cache_path)
+    tasks = [mteb.get_benchmark("BEIR"), "STS12"]
+    if not benchmark_first:
+        tasks.reverse()
+
+    with pytest.raises(TypeError, match="cannot mix benchmarks"):
+        cache.load_results(tasks=iter(tasks))
+
+
 def test_load_result_specific_model():
     cache = ResultCache(cache_path=test_cache_path)
 
@@ -506,6 +517,21 @@ def test_plain_revision_folder_without_model_meta_derives_from_path(
     assert meta.name == "sentence-transformers/all-MiniLM-L6-v2"
     assert meta.revision == "some_rev"
     assert meta.experiment_name is None
+
+
+def test_plain_run_under_experiments_directory(tmp_path: Path) -> None:
+    cache = ResultCache(cache_path=tmp_path / "experiments" / "cache")
+    meta = ModelMeta.create_empty({"name": "org/model", "revision": "rev"})
+    _save_sts_result(cache, meta)
+    cache.get_task_result_path("STS12", meta).with_name("model_meta.json").unlink()
+
+    results = cache.load_results(require_model_meta=False)
+
+    assert results.model_names == ["org/model"]
+    experiment_dir = (
+        cache.get_task_result_path("STS12", meta).parent / "experiments" / "a_test"
+    )
+    assert cache._get_model_meta_from_path(experiment_dir) is None
 
 
 def test_plain_revision_folder_unregistered_model(tmp_path: Path) -> None:

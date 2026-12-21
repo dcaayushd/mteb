@@ -451,8 +451,7 @@ class TaskResult(BaseModel):  # noqa: PLR0904
         json_obj["date"] = self.date.timestamp() if self.date else None
         self._round_scores(json_obj["scores"], 6)
 
-        with path.open("w", encoding="utf-8") as f:
-            json.dump(json_obj, f, indent=2)
+        path.write_text(json.dumps(json_obj, indent=2), encoding="utf-8")
 
     @classmethod
     def from_disk(
@@ -549,7 +548,10 @@ class TaskResult(BaseModel):  # noqa: PLR0904
 
         scores = {**data}
 
-        dataset_revision = scores.pop("dataset_revision", _UNKNOWN_DATASET_REVISION)
+        # some old files store the revision as null
+        dataset_revision = (
+            scores.pop("dataset_revision", None) or _UNKNOWN_DATASET_REVISION
+        )
         task_name = scores.pop("mteb_dataset_name")
         mteb_version = scores.pop("mteb_version", None)
 
@@ -1137,6 +1139,7 @@ class TaskResult(BaseModel):  # noqa: PLR0904
         dataset_id, dataset_revision = self._hf_dataset(task_metadata)
         eval_results = []
         evaluated_pairs = set()
+        skipped_score = False
 
         notes = f"Obtained using MTEB v{self.mteb_version}"
         source = HFEvalResultSource(
@@ -1147,6 +1150,10 @@ class TaskResult(BaseModel):  # noqa: PLR0904
 
         for split, split_results in self.scores.items():
             for subset_results in split_results:
+                score = subset_results.get("main_score")
+                if score is None or not np.isfinite(score):
+                    skipped_score = True
+                    continue
                 subset_name = subset_results.get("hf_subset", "default")
                 task_id = f"{self.task_name}_{subset_name}_{split}"
                 eval_results.append(
@@ -1156,7 +1163,7 @@ class TaskResult(BaseModel):  # noqa: PLR0904
                             task_id=task_id,
                             revision=dataset_revision,
                         ),
-                        value=round(subset_results["main_score"] * 100, 5),
+                        value=round(score * 100, 5),
                         source=source,
                         date=self.date,
                         notes=notes,
@@ -1169,7 +1176,8 @@ class TaskResult(BaseModel):  # noqa: PLR0904
             for split in task_metadata.eval_splits
             for subset in task_metadata.hf_subsets
         }
-        if evaluated_pairs == expected_pairs:
+        # get_score() also reads additional splits in older result files.
+        if not skipped_score and evaluated_pairs == expected_pairs:
             eval_results.append(
                 HFEvalResult(
                     dataset=HFEvalResultDataset(
