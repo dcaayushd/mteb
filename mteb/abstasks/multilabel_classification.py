@@ -8,11 +8,7 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import numpy as np
 from datasets import DatasetDict
 from sklearn.base import clone
-from sklearn.metrics import (
-    accuracy_score,
-    f1_score,
-    label_ranking_average_precision_score,
-)
+from sklearn.metrics import f1_score, label_ranking_average_precision_score
 from sklearn.multioutput import MultiOutputClassifier
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.preprocessing import MultiLabelBinarizer
@@ -45,44 +41,19 @@ def _evaluate_classifier(
     y_train: NDArray[np.integer],
     embeddings_test: Array,
     classifier: SklearnModelProtocol,
-) -> tuple[NDArray[np.integer | np.floating], NDArray[np.integer | np.floating]]:
-    """Return label predictions and their ranking scores in the same column order."""
-    # A label seen only in evaluation has no positive training examples, and a
-    # ubiquitous label has no negatives. Neither needs a binary classifier.
-    varying = np.any(y_train != y_train[0], axis=0)
-    constants = np.broadcast_to(y_train[0], (len(embeddings_test), y_train.shape[1]))
-    if not varying.any():
-        return constants, constants
-
+) -> tuple[NDArray[np.integer | np.floating], SklearnModelProtocol]:
     classifier_copy: SklearnModelProtocol = clone(classifier)
-    targets = y_train if varying.all() else y_train[:, varying]
-    if isinstance(classifier_copy, KNeighborsClassifier) and targets.shape[1] == 1:
-        targets = targets[:, 0]
-    classifier_copy.fit(embeddings_train, targets)
-    y_pred = classifier_copy.predict(embeddings_test)
-    if y_pred.ndim == 1:
-        y_pred = y_pred[:, None]
-    if not varying.all():
-        full_predictions = constants.astype(y_pred.dtype)
-        full_predictions[:, varying] = y_pred
-        y_pred = full_predictions
-    if not isinstance(classifier_copy, MultiOutputClassifier):
-        return y_pred, y_pred
-
-    y_score = constants.astype(float)
-    probabilities = classifier_copy.predict_proba(embeddings_test)
-    for column, proba in zip(np.flatnonzero(varying), probabilities, strict=True):
-        y_score[:, column] = proba[:, 1]
-    return y_pred, y_score
+    classifier_copy.fit(embeddings_train, y_train)
+    return classifier_copy.predict(embeddings_test), classifier_copy
 
 
 class MultilabelClassificationMetrics(TypedDict):
     """Scores for multilabel classification tasks.
 
     Attributes:
-        accuracy: Fraction of examples whose predicted and true label sets match exactly.
+        accuracy: Accuracy of the classifier.
         lrap: Label Ranking Average Precision (LRAP) score.
-        f1: Macro F1 over labels present in the targets or predictions.
+        f1: Macro F1 score.
         hamming: Hamming score (label-based accuracy).
     """
 
@@ -103,11 +74,7 @@ class FullMultilabelClassificationMetrics(MultilabelClassificationMetrics):
 
 
 class AbsTaskMultilabelClassification(AbsTaskClassification):
-    """Abstract class for multioutput classification tasks.
-
-    Predictions use the sorted union of labels in training and the scored rows.
-    A label absent from the scored rows can still be a false positive. Labels
-    seen only in evaluation count as missed predictions.
+    """Abstract class for multioutput classification tasks
 
     Attributes:
         dataset: Huggingface dataset containing the data for the task. Dataset must contain columns specified by input_column_name and label_column_name.
@@ -115,6 +82,8 @@ class AbsTaskMultilabelClassification(AbsTaskClassification):
         input_column_name: Name of the column containing the input text.
         label_column_name: Name of the column containing the labels.
         samples_per_label: Number of samples to use pr. label. These samples are embedded and a classifier is fit using the labels and samples.
+        include_train_labels: Include training labels absent from the scored rows.
+            Defaults to False to reproduce results from existing task versions.
         max_eval_samples: Evaluation splits with more rows than this are cut to this many rows with iterative stratification over the labels. `None` scores the whole split.
         evaluator_model: Classifier to use for evaluation. Must implement the SklearnModelProtocol.
     """
@@ -123,6 +92,7 @@ class AbsTaskMultilabelClassification(AbsTaskClassification):
     input_column_name = "text"
     label_column_name: str = "label"
     max_eval_samples: int | None = 3000
+    include_train_labels: bool = False
 
     @override
     def _evaluate_subset(  # type: ignore[override]  # noqa: PLR0914
@@ -234,10 +204,12 @@ class AbsTaskMultilabelClassification(AbsTaskClassification):
                 )
             )
         test_labels = fast_column_to_list(test_dataset, self.label_column_name)
-        binarizer = MultiLabelBinarizer().fit(
-            itertools.chain(train_labels, test_labels)
-        )
-        y_test = binarizer.transform(test_labels)
+        binarizer = MultiLabelBinarizer()
+        if self.include_train_labels:
+            binarizer.fit(itertools.chain(train_labels, test_labels))
+            y_test = binarizer.transform(test_labels)
+        else:
+            y_test = binarizer.fit_transform(test_labels)
 
         all_predictions = []
         with timer(
@@ -257,16 +229,20 @@ class AbsTaskMultilabelClassification(AbsTaskClassification):
                     X_train = np.stack(
                         [unique_train_embeddings[idx] for idx in sample_indices]
                     )
-                    y_train = binarizer.transform(
-                        train_labels[idx] for idx in sample_indices
+                    sampled_train_split = train_split.select(sample_indices)
+                    y_train = fast_column_to_list(
+                        sampled_train_split, self.label_column_name
                     )
-                    y_pred, y_score = _evaluate_classifier(
+                    y_train = binarizer.transform(y_train)
+                    y_pred, current_classifier = _evaluate_classifier(
                         X_train, y_train, X_test, self.evaluator_model
                     )
                     if prediction_folder:
                         all_predictions.append(y_pred.tolist())
 
-                    scores_exp = self._calculate_scores(y_test, y_pred, y_score)
+                    scores_exp = self._calculate_scores(
+                        y_test, y_pred, X_test, current_classifier
+                    )
                     scores.append(scores_exp)
 
         if prediction_folder:
@@ -289,27 +265,34 @@ class AbsTaskMultilabelClassification(AbsTaskClassification):
             **avg_scores,  # type: ignore[typeddict-item]
         )
 
-    def _calculate_scores(  # type: ignore[override]  # noqa: PLR6301
+    def _calculate_scores(  # type: ignore[override]
         self,
         y_test: NDArray[np.integer],
         y_pred: NDArray[np.integer | np.floating],
-        y_score: NDArray[np.integer | np.floating],
+        x_test_embedding: Array,
+        current_classifier: SklearnModelProtocol,
     ) -> MultilabelClassificationMetrics:  # ty: ignore[incompatible-method-override]
-        accuracy = accuracy_score(y_test, y_pred)
-        lrap = label_ranking_average_precision_score(y_test, y_score)
-        # Exclude unpredicted training-only labels. With one column, macro
-        # averaging would count the absence of that label as another class.
+        accuracy = current_classifier.score(x_test_embedding, y_test)
+        if isinstance(current_classifier, MultiOutputClassifier):
+            predictions = current_classifier.predict_proba(x_test_embedding)
+            all_probs = [emb[:, 1] for emb in predictions]
+
+            y_score = np.stack(all_probs, axis=1)  # shape: (n_samples, n_labels)
+            lrap = label_ranking_average_precision_score(y_test, y_score)
+        else:
+            lrap = label_ranking_average_precision_score(y_test, y_pred)
+        # A training-only label has no F1 to average unless it was predicted.
         f1 = f1_score(
             y_test,
             y_pred,
-            average="binary" if y_test.shape[1] == 1 else "macro",
-            zero_division=np.nan,
+            average="macro",
+            zero_division=np.nan if self.include_train_labels else "warn",
         )
         hamming = hamming_score(y_test, y_pred)
         return MultilabelClassificationMetrics(
             accuracy=accuracy,
             lrap=lrap,
-            f1=0.0 if np.isnan(f1) else f1,
+            f1=f1,
             hamming=hamming,
         )
 

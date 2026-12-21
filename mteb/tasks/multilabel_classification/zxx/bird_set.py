@@ -8,42 +8,7 @@ from mteb.abstasks import AbsTaskMultilabelClassification
 from mteb.abstasks.task_metadata import TaskMetadata
 
 
-class BirdSetMultilabelClassification(AbsTaskMultilabelClassification):
-    metadata = TaskMetadata(
-        name="BirdSet",
-        description="BirdSet: A Large-Scale Dataset for Audio Classification in Avian Bioacoustics",
-        reference="https://huggingface.co/datasets/DBD-research-group/BirdSet",
-        dataset={
-            "path": "mteb/BirdSet",
-            "name": "HSN",
-            "revision": "bdaa5020a8dc594a9a1d3b344e6ca9dbfaa33c74",
-        },
-        type="AudioMultilabelClassification",
-        category="a2t",
-        eval_splits=["test_5s"],
-        eval_langs=["zxx-Zxxx"],
-        main_score="lrap",
-        date=("2025-01-01", "2025-12-31"),  # Competition year
-        domains=["Spoken", "Speech", "Bioacoustics"],
-        task_subtypes=["Species Classification"],
-        license="cc-by-nc-4.0",
-        annotations_creators="human-annotated",
-        dialect=[],
-        modalities=["audio"],
-        sample_creation="created",
-        bibtex_citation=r"""
-@inproceedings{rauch_birdset_2025,
-  archiveprefix = {arXiv},
-  author = {Lukas Rauch and Raphael Schwinger and Moritz Wirth and Ren{\'e} Heinrich and Denis Huseljic and Marek Herde and Jonas Lange and Stefan Kahl and Bernhard Sick and Sven Tomforde and Christoph Scholz},
-  booktitle = {The Thirteenth International Conference on Learning Representations},
-  eprint = {2403.10380},
-  title = {BirdSet: A Large-Scale Dataset for Audio Classification in Avian Bioacoustics},
-  url = {https://openreview.net/forum?id=dRXxFEY8ZE},
-  year = {2025},
-}
-""",
-    )
-
+class _BirdSet(AbsTaskMultilabelClassification):
     evaluator_model = MultiOutputClassifier(estimator=LogisticRegression())
     input_column_name: str = "audio"
     label_column_name: str = "labels"
@@ -111,3 +76,54 @@ class BirdSetMultilabelClassification(AbsTaskMultilabelClassification):
 
         for split, ds in self.dataset.items():
             self.dataset[split] = ds.cast_column("audio", Audio(sampling_rate=32000))
+
+
+class BirdSetMultilabelClassification(_BirdSet):
+    metadata = TaskMetadata(
+        name="BirdSet",
+        superseded_by="BirdSet.v2",
+        description="BirdSet: A Large-Scale Dataset for Audio Classification in Avian Bioacoustics",
+        reference="https://huggingface.co/datasets/DBD-research-group/BirdSet",
+        dataset={
+            "path": "mteb/BirdSet",
+            "name": "HSN",
+            "revision": "bdaa5020a8dc594a9a1d3b344e6ca9dbfaa33c74",
+        },
+        type="AudioMultilabelClassification",
+        category="a2t",
+        eval_splits=["test_5s"],
+        eval_langs=["zxx-Zxxx"],
+        main_score="lrap",
+        date=("2025-01-01", "2025-12-31"),  # Competition year
+        domains=["Spoken", "Speech", "Bioacoustics"],
+        task_subtypes=["Species Classification"],
+        license="cc-by-nc-4.0",
+        annotations_creators="human-annotated",
+        dialect=[],
+        modalities=["audio"],
+        sample_creation="created",
+        bibtex_citation=r"""
+@inproceedings{rauch_birdset_2025,
+  archiveprefix = {arXiv},
+  author = {Lukas Rauch and Raphael Schwinger and Moritz Wirth and Ren{\'e} Heinrich and Denis Huseljic and Marek Herde and Jonas Lange and Stefan Kahl and Bernhard Sick and Sven Tomforde and Christoph Scholz},
+  booktitle = {The Thirteenth International Conference on Learning Representations},
+  eprint = {2403.10380},
+  title = {BirdSet: A Large-Scale Dataset for Audio Classification in Avian Bioacoustics},
+  url = {https://openreview.net/forum?id=dRXxFEY8ZE},
+  year = {2025},
+}
+""",
+    )
+
+
+class BirdSetMultilabelClassificationV2(_BirdSet):
+    metadata = BirdSetMultilabelClassification.metadata.model_copy(
+        update={
+            "name": "BirdSet.v2",
+            "description": BirdSetMultilabelClassification.metadata.description
+            + ". Version 2 ranks all species in the training split, including those absent from the sampled test clips.",
+            "adapted_from": ["BirdSet"],
+            "superseded_by": None,
+        }
+    )
+    include_train_labels = True

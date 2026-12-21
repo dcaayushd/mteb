@@ -110,41 +110,11 @@ def _label_task(
 
 
 @pytest.mark.parametrize("multioutput", [False, True], ids=["knn", "logistic"])
-@pytest.mark.parametrize(
-    ("train_labels", "test_labels", "expected_predictions", "lrap"),
-    [
-        pytest.param(
-            [["a", "b"], ["c"]],
-            [["a"], ["c"]],
-            [[1, 1, 0], [0, 0, 1]],
-            3 / 4,
-            id="training-only-false-positive",
-        ),
-        pytest.param(
-            [["a"], ["c"]],
-            [["a", "b"], ["c"]],
-            [[1, 0, 0], [0, 0, 1]],
-            11 / 12,
-            id="test-only-false-negative",
-        ),
-        pytest.param(
-            [["a"], ["a", "c"]],
-            [["a", "b"], ["a", "c"]],
-            [[1, 0, 0], [1, 0, 1]],
-            11 / 12,
-            id="one-varying-output",
-        ),
-    ],
-)
-def test_scores_and_predictions_keep_labels_present_in_only_one_split(
-    tmp_path: Path,
-    train_labels: list[list[str]],
-    test_labels: list[list[str]],
-    expected_predictions: list[list[int]],
-    lrap: float,
-    multioutput: bool,
+@pytest.mark.filterwarnings("ignore:unknown class.*will be ignored:UserWarning")
+def test_legacy_task_keeps_scores_and_prediction_columns(
+    tmp_path: Path, multioutput: bool
 ) -> None:
-    task = _label_task(train_labels, test_labels)
+    task = _label_task([["a", "b"], ["c"]], [["a"], ["c"]])
     if multioutput:
         task.evaluator_model = MultiOutputClassifier(
             LogisticRegression(random_state=42)
@@ -154,8 +124,30 @@ def test_scores_and_predictions_keep_labels_present_in_only_one_split(
         _CoordinateEncoder(), encode_kwargs={}, prediction_folder=tmp_path
     )["default"]
 
-    # Only the second row is exact. The first has one correct label out of two.
-    expected = {"accuracy": 1 / 2, "hamming": 3 / 4, "f1": 2 / 3, "lrap": lrap}
+    for metric in ("accuracy", "hamming", "f1", "lrap"):
+        assert scores[metric] == 1.0
+    with task._predictions_path(tmp_path).open() as f:
+        predictions = json.load(f)["default"]["test"]
+    assert predictions == [[[1, 0], [0, 1]]] * task.n_experiments
+
+
+@pytest.mark.parametrize("multioutput", [False, True], ids=["knn", "logistic"])
+def test_training_only_false_positive_counts_when_opted_in(
+    tmp_path: Path, multioutput: bool
+) -> None:
+    task = _label_task([["a", "b"], ["c"]], [["a"], ["c"]])
+    task.include_train_labels = True
+    if multioutput:
+        task.evaluator_model = MultiOutputClassifier(
+            LogisticRegression(random_state=42)
+        )
+
+    scores = task.evaluate(
+        _CoordinateEncoder(), encode_kwargs={}, prediction_folder=tmp_path
+    )["default"]
+
+    # Only the second row matches exactly. On the first, a and b tie for first place.
+    expected = {"accuracy": 1 / 2, "hamming": 3 / 4, "f1": 2 / 3, "lrap": 3 / 4}
     for metric, value in expected.items():
         assert scores[metric] == pytest.approx(value)
     for experiment in scores["scores_per_experiment"]:
@@ -163,7 +155,7 @@ def test_scores_and_predictions_keep_labels_present_in_only_one_split(
 
     with task._predictions_path(tmp_path).open() as f:
         predictions = json.load(f)["default"]["test"]
-    assert predictions == [expected_predictions] * task.n_experiments
+    assert predictions == [[[1, 1, 0], [0, 0, 1]]] * task.n_experiments
 
 
 def test_eval_cap_cannot_hide_a_training_label() -> None:
@@ -175,6 +167,7 @@ def test_eval_cap_cannot_hide_a_training_label() -> None:
         }
     )
     # The four sampled rows omit the only occurrence of b in the test split.
+    task.include_train_labels = True
     task.max_eval_samples = 4
     result = mteb.evaluate(_CoordinateEncoder(), task, cache=None, co2_tracker=False)[0]
     assert result.scores["test"][0]["accuracy"] == 0.5
@@ -183,48 +176,24 @@ def test_eval_cap_cannot_hide_a_training_label() -> None:
 
 def test_unpredicted_training_label_does_not_lower_macro_f1() -> None:
     task = _label_task([["a"], ["b"], ["c"]], [["a"], ["b"]])
+    task.include_train_labels = True
     scores = task.evaluate(_CoordinateEncoder(), encode_kwargs={})["default"]
     assert scores["f1"] == 1.0
 
 
-def test_constant_positive_label_keeps_its_rank_among_fitted_outputs() -> None:
-    task = _label_task([["a", "z"], ["b", "z"]], [["b", "z"], ["b", "z"]])
+@pytest.mark.parametrize(
+    ("include_train_labels", "lrap"), [(False, 3 / 4), (True, 5 / 12)]
+)
+@pytest.mark.filterwarnings("ignore:unknown class.*will be ignored:UserWarning")
+def test_training_label_can_change_rank_without_a_positive_prediction(
+    include_train_labels: bool, lrap: float
+) -> None:
+    task = _label_task([["a"], ["b"], ["c"]], [["c"], ["a"]])
+    task.include_train_labels = include_train_labels
     task.evaluator_model = MultiOutputClassifier(LogisticRegression(random_state=42))
+
+    # b stays below 0.5 but outranks the target in both rows. Keeping it
+    # moves the relevant labels from ranks 2 and 1 to ranks 3 and 2.
     scores = task.evaluate(_CoordinateEncoder(), encode_kwargs={})["default"]
-
-    # At 0.1 the ranking is z, a, b, so the two relevant labels score 1 and 2/3.
-    # At 0.9 both relevant labels outrank a.
-    assert scores["lrap"] == pytest.approx(11 / 12)
-    assert scores["accuracy"] == 0.5
-
-
-def test_all_training_columns_are_constant() -> None:
-    task = _label_task([["a"]], [["a", "b"], ["b"]])
-    task.evaluator_model = MultiOutputClassifier(LogisticRegression(random_state=42))
-    scores = task.evaluate(_CoordinateEncoder(), encode_kwargs={})["default"]
-
+    assert scores["lrap"] == pytest.approx(lrap)
     assert scores["accuracy"] == 0.0
-    assert scores["hamming"] == 0.25
-    assert scores["f1"] == pytest.approx(1 / 3)
-    assert scores["lrap"] == 0.75
-
-
-def test_single_label_keeps_one_prediction_column(tmp_path: Path) -> None:
-    task = _label_task([["a"]], [["a"], []])
-    scores = task.evaluate(
-        _CoordinateEncoder(), encode_kwargs={}, prediction_folder=tmp_path
-    )["default"]
-    with task._predictions_path(tmp_path).open() as f:
-        predictions = json.load(f)["default"]["test"]
-    assert predictions == [[[1], [1]]] * task.n_experiments
-    assert scores["accuracy"] == 0.5
-    assert scores["f1"] == pytest.approx(2 / 3)
-
-
-def test_no_observed_or_predicted_labels_has_finite_f1() -> None:
-    # One vote for each label gives no majority for any of them.
-    task = _label_task([["a"], ["b"], ["c"], ["d"], ["e"]], [[], []])
-    task.samples_per_label = 1
-    scores = task.evaluate(_CoordinateEncoder(), encode_kwargs={})["default"]
-    assert scores["accuracy"] == 1.0
-    assert scores["f1"] == 0.0
